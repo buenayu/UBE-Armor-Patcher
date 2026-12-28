@@ -23,9 +23,9 @@ namespace ArmorPatcher::Hooks {
         constexpr REL::VariantID kInitWornArmor{17392, 17792, 0x239E00};
         constexpr REL::VariantID kRequestModel2{74039, 75781, 0xD773A0};
         constexpr std::array<REL::VariantOffset, 3> kRequestModel2CallsiteOffsets{
-            REL::VariantOffset{0x56F, 0x6D1, 0x5ED},  // SE 1401C74FF, AE 140213C51, VR 1401D7A3D
-            REL::VariantOffset{0x81D, 0x977, 0x923},  // SE 1401C77AD, AE 140213EF7, VR 1401D7D73
-            REL::VariantOffset{0x8C4, 0xA7F, 0x9C4},  // SE 1401C7854, AE 140213FFF, VR 1401D7E14
+            REL::VariantOffset{0x56F, 0x6D4, 0x5ED},  // SE 1401C74FF, AE 1.7.104 140219524, VR 1401D7A3D
+            REL::VariantOffset{0x81D, 0x987, 0x923},  // SE 1401C77AD, AE 1.7.104 1402197D7, VR 1401D7D73
+            REL::VariantOffset{0x8C4, 0xA8F, 0x9C4},  // SE 1401C7854, AE 1.7.104 1402198DF, VR 1401D7E14
         };
 
         // xEdit slot numbers are mask bit + 30: 32 Body -> bit 2, 53 Unnamed -> bit 23.
@@ -79,7 +79,22 @@ namespace ArmorPatcher::Hooks {
             return refr->As<RE::Actor>();
         }
 
-        [[nodiscard]] bool IsCallInstruction(std::uintptr_t a_address) { return *reinterpret_cast<const std::uint8_t*>(a_address) == kCallOpcode; }
+        [[nodiscard]] bool IsCallToTarget(std::uintptr_t a_address, std::uintptr_t a_expectedTarget, std::uintptr_t* a_actualTarget = nullptr) {
+            if (*reinterpret_cast<const std::uint8_t*>(a_address) != kCallOpcode) {
+                if (a_actualTarget) {
+                    *a_actualTarget = 0;
+                }
+                return false;
+            }
+
+            std::int32_t displacement = 0;
+            std::memcpy(&displacement, reinterpret_cast<const void*>(a_address + 1), sizeof(displacement));
+            const auto actualTarget = static_cast<std::uintptr_t>(static_cast<std::intptr_t>(a_address + 5) + displacement);
+            if (a_actualTarget) {
+                *a_actualTarget = actualTarget;
+            }
+            return actualTarget == a_expectedTarget;
+        }
 
         [[nodiscard]] std::uint32_t GetFormID(const RE::TESForm* a_form) { return a_form ? a_form->GetFormID() : 0; }
 
@@ -324,9 +339,13 @@ namespace ArmorPatcher::Hooks {
                 }
 
                 const auto callsite = a_bipedModelBuilder + offset;
-                // This function is MASSIVE, so it's possible some version between SE, AE, and VR are slightly offset (Hopefully not)
-                if (!IsCallInstruction(callsite)) {
-                    SKSE::log::error("Mesh redirection callsite skipped: expected CALL at 0x{:X}", callsite);
+                // Verify the complete rel32 CALL target before patching. A stale offset can land
+                // inside another instruction, so checking only for opcode E8 is insufficient.
+                std::uintptr_t actualTarget = 0;
+                if (!IsCallToTarget(callsite, requestModel2, &actualTarget)) {
+                    SKSE::log::error(
+                        "Mesh redirection callsite skipped: expected E8 CALL to RequestModel2 0x{:X} at 0x{:X}, actual target=0x{:X}",
+                        requestModel2, callsite, actualTarget);
                     continue;
                 }
 
