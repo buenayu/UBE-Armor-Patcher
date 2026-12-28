@@ -437,7 +437,12 @@ namespace ArmorPatcher::Hooks {
             }
 
             const auto runtimeVersion = REL::Module::get().version().string();
-            const bool isSupportedAE104 = REL::Module::IsAE() && runtimeVersion == "1.7.104.0";
+            auto normalizedRuntimeVersion = runtimeVersion;
+            std::replace(normalizedRuntimeVersion.begin(), normalizedRuntimeVersion.end(), '-', '.');
+            const bool isSupportedAE104 = REL::Module::IsAE() && normalizedRuntimeVersion == "1.7.104.0";
+            SKSE::log::info(
+                "Mesh redirection runtime check: raw={}, normalized={}, isAE={}, AE104 equipment hooks={}",
+                runtimeVersion, normalizedRuntimeVersion, REL::Module::IsAE(), isSupportedAE104 ? "enabled" : "disabled");
             if (isSupportedAE104) {
                 const auto function15697 = REL::ID(15697).address();
                 const auto function15703 = REL::ID(15703).address();
@@ -474,7 +479,8 @@ namespace ArmorPatcher::Hooks {
                 SKSE::log::debug("Mesh redirection callsite installed: source={}, address=0x{:X}", callsites[i].name, validatedCallsites[i]);
             }
 
-            SKSE::log::info("Mesh redirection callsites validated and installed: {}", callsiteCount);
+            const auto expectedCallsiteCount = isSupportedAE104 ? 5u : 3u;
+            SKSE::log::info("Mesh redirection callsites validated and installed: {}/{} (AE 1.7.104 requires all five)", callsiteCount, expectedCallsiteCount);
             return callsiteCount;
         }
     }  // namespace
