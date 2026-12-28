@@ -1,0 +1,86 @@
+name: Build ArmorRacePatcher (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - fix/skyrim-ae-1.7.104-mesh-redirection
+    paths:
+      - 'src/**'
+      - 'Data/**'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - 'vcpkg.json'
+      - 'vcpkg-configuration.json'
+      - 'vcpkg-ports/**'
+      - '.github/workflows/build-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Set up vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: cc288af760054fa489574bd8e22d05aa8fa01e5c
+
+      - name: Verify build tools
+        shell: pwsh
+        run: |
+          cmake --version
+          ninja --version
+          cl
+
+      - name: Configure
+        run: cmake --preset release-msvc
+
+      - name: Build
+        run: cmake --build --preset release-msvc --config Release
+
+      - name: Package MO2 install archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dll = 'build/release-msvc/ArmorRacePatcher.dll'
+          if (-not (Test-Path $dll)) {
+            $dll = Get-ChildItem -Path 'build/release-msvc' -Filter 'ArmorRacePatcher.dll' -Recurse -File |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $dll -or -not (Test-Path $dll)) {
+            throw 'Build completed without the expected ArmorRacePatcher.dll.'
+          }
+
+          $stage = Join-Path $PWD 'package/ArmorRacePatcher-1.7.104'
+          $pluginDir = Join-Path $stage 'SKSE/Plugins'
+          New-Item -ItemType Directory -Force -Path $pluginDir | Out-Null
+          Copy-Item $dll (Join-Path $pluginDir 'ArmorRacePatcher.dll')
+          Copy-Item 'Data/SKSE/Plugins/ArmorRacePatcher.toml' (Join-Path $pluginDir 'ArmorRacePatcher.toml')
+
+          $pdb = [System.IO.Path]::ChangeExtension($dll, '.pdb')
+          if (Test-Path $pdb) {
+            Copy-Item $pdb (Join-Path $pluginDir 'ArmorRacePatcher.pdb')
+          }
+
+          Compress-Archive -Path $stage -DestinationPath 'ArmorRacePatcher-1.7.104-MO2.zip' -Force
+          Get-FileHash 'ArmorRacePatcher-1.7.104-MO2.zip' -Algorithm SHA256
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArmorRacePatcher-1.7.104
+          path: |
+            ArmorRacePatcher-1.7.104-MO2.zip
+            package/ArmorRacePatcher-1.7.104/SKSE/Plugins/ArmorRacePatcher.dll
+          if-no-files-found: error
+          retention-days: 30
