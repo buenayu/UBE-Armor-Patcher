@@ -316,14 +316,22 @@ namespace ArmorPatcher::Hooks {
             const auto actorFormID = context ? GetFormID(context->actor) : 0;
             const auto raceFormID = context ? GetFormID(context->race) : 0;
             const bool traceRequest = a_origin && (std::strncmp(a_origin, "15697", 5) == 0 || std::strncmp(a_origin, "15703", 5) == 0);
+            if (traceRequest) {
+                SKSE::log::info("UBE mesh request observed: source={}, actor={:08X}, race={:08X}, context={}, biped=0x{:X}, path={}",
+                    a_origin, actorFormID, raceFormID, context ? "present" : "absent", reinterpret_cast<std::uintptr_t>(context ? context->biped : nullptr),
+                    a_path && *a_path ? a_path : "<empty>");
+            }
 
             if (!a_path || !*a_path) {
+                if (traceRequest) {
+                    SKSE::log::info("UBE mesh redirect skipped: source={}, reason=empty-path", a_origin);
+                }
                 return g_requestModel2(a_path, a_outModel, a_params);
             }
 
             if (a_requireCurrentSlot && !IsCurrentBipedSlotModelPath(context, a_path)) {
                 if (traceRequest) {
-                    SKSE::log::debug("UBE mesh redirect skipped: source={}, actor={:08X}, race={:08X}, path={}, reason=not-current-biped-slot-model",
+                    SKSE::log::info("UBE mesh redirect skipped: source={}, actor={:08X}, race={:08X}, path={}, reason=not-current-biped-slot-model",
                         a_origin, actorFormID, raceFormID, a_path);
                 }
                 return g_requestModel2(a_path, a_outModel, a_params);
@@ -331,7 +339,7 @@ namespace ArmorPatcher::Hooks {
 
             if (!context || !ArmorAddonPatcher::IsUBERace(context->race)) {
                 if (traceRequest) {
-                    SKSE::log::debug("UBE mesh redirect skipped: source={}, actor={:08X}, race={:08X}, path={}, reason=no-UBE-context",
+                    SKSE::log::info("UBE mesh redirect skipped: source={}, actor={:08X}, race={:08X}, path={}, reason=no-UBE-context",
                         a_origin, actorFormID, raceFormID, a_path);
                 }
                 return g_requestModel2(a_path, a_outModel, a_params);
@@ -340,7 +348,7 @@ namespace ArmorPatcher::Hooks {
             auto redirect = Paths::FindRedirectPath(a_path);
             if (!redirect) {
                 if (traceRequest) {
-                    SKSE::log::debug("UBE mesh redirect skipped: source={}, actor={:08X}, race={:08X}, path={}, reason=no-redirect-candidate",
+                    SKSE::log::info("UBE mesh redirect skipped: source={}, actor={:08X}, race={:08X}, path={}, reason=no-redirect-candidate",
                         a_origin, actorFormID, raceFormID, a_path);
                 }
                 return g_requestModel2(a_path, a_outModel, a_params);
@@ -349,8 +357,13 @@ namespace ArmorPatcher::Hooks {
             ReapplyRememberedSlot53Entry(context->biped, context->actor, a_path);
             MirrorRequestedBodySlotToSlot53(context->biped, context->actor, a_path);
             const auto result = g_requestModel2(redirect->data(), a_outModel, a_params);
-            SKSE::log::debug("UBE mesh redirect: source={}, actor={:08X}, race={:08X}, {} -> {}, RequestModel2={}",
-                a_origin ? a_origin : "unknown", actorFormID, raceFormID, a_path, *redirect, result);
+            if (traceRequest) {
+                SKSE::log::info("UBE mesh redirect: source={}, actor={:08X}, race={:08X}, {} -> {}, RequestModel2={}",
+                    a_origin, actorFormID, raceFormID, a_path, *redirect, result);
+            } else {
+                SKSE::log::debug("UBE mesh redirect: source={}, actor={:08X}, race={:08X}, {} -> {}, RequestModel2={}",
+                    a_origin ? a_origin : "unknown", actorFormID, raceFormID, a_path, *redirect, result);
+            }
             return result;
         }
 
