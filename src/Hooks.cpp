@@ -23,9 +23,9 @@ namespace ArmorPatcher::Hooks {
         constexpr REL::VariantID kInitWornArmor{17392, 17792, 0x239E00};
         constexpr REL::VariantID kRequestModel2{74039, 75781, 0xD773A0};
         constexpr std::array<REL::VariantOffset, 3> kRequestModel2CallsiteOffsets{
-            REL::VariantOffset{0x56F, 0x6D1, 0x5ED},  // SE 1401C74FF, AE 140213C51, VR 1401D7A3D
-            REL::VariantOffset{0x81D, 0x977, 0x923},  // SE 1401C77AD, AE 140213EF7, VR 1401D7D73
-            REL::VariantOffset{0x8C4, 0xA7F, 0x9C4},  // SE 1401C7854, AE 140213FFF, VR 1401D7E14
+            REL::VariantOffset{0x56F, 0x6D4, 0x5ED},  // SE 1401C74FF, AE 1.7.104 140219524, VR 1401D7A3D
+            REL::VariantOffset{0x81D, 0x987, 0x923},  // SE 1401C77AD, AE 1.7.104 1402197D7, VR 1401D7D73
+            REL::VariantOffset{0x8C4, 0xA8F, 0x9C4},  // SE 1401C7854, AE 1.7.104 1402198DF, VR 1401D7E14
         };
 
         // xEdit slot numbers are mask bit + 30: 32 Body -> bit 2, 53 Unnamed -> bit 23.
@@ -79,7 +79,20 @@ namespace ArmorPatcher::Hooks {
             return refr->As<RE::Actor>();
         }
 
-        [[nodiscard]] bool IsCallInstruction(std::uintptr_t a_address) { return *reinterpret_cast<const std::uint8_t*>(a_address) == kCallOpcode; }
+        [[nodiscard]] bool IsExpectedCallInstruction(std::uintptr_t a_address, std::uintptr_t a_expectedTarget, std::uint8_t& a_opcode, std::uintptr_t& a_actualTarget) {
+            std::array<std::uint8_t, 5> instruction{};
+            std::memcpy(instruction.data(), reinterpret_cast<const void*>(a_address), instruction.size());
+            a_opcode = instruction[0];
+            a_actualTarget = 0;
+            if (a_opcode != kCallOpcode) {
+                return false;
+            }
+
+            std::int32_t displacement = 0;
+            std::memcpy(&displacement, instruction.data() + 1, sizeof(displacement));
+            a_actualTarget = static_cast<std::uintptr_t>(static_cast<std::intptr_t>(a_address + instruction.size()) + displacement);
+            return a_actualTarget == a_expectedTarget;
+        }
 
         [[nodiscard]] std::uint32_t GetFormID(const RE::TESForm* a_form) { return a_form ? a_form->GetFormID() : 0; }
 
@@ -315,26 +328,35 @@ namespace ArmorPatcher::Hooks {
             }
 
             g_requestModel2 = reinterpret_cast<RequestModel2_t>(requestModel2);
-            auto& trampoline = SKSE::GetTrampoline();
-            std::size_t installed = 0;
+            std::array<std::uintptr_t, kRequestModel2CallsiteOffsets.size()> validatedCallsites{};
+            std::size_t validatedCount = 0;
             for (const auto& callsiteOffset : kRequestModel2CallsiteOffsets) {
                 const auto offset = callsiteOffset.offset();
                 if (!offset) {
-                    continue;
+                    SKSE::log::error("Mesh redirection callsites skipped: no offset for this runtime");
+                    return 0;
                 }
 
                 const auto callsite = a_bipedModelBuilder + offset;
-                // This function is MASSIVE, so it's possible some version between SE, AE, and VR are slightly offset (Hopefully not)
-                if (!IsCallInstruction(callsite)) {
-                    SKSE::log::error("Mesh redirection callsite skipped: expected CALL at 0x{:X}", callsite);
-                    continue;
+                std::uint8_t opcode = 0;
+                std::uintptr_t actualTarget = 0;
+                if (!IsExpectedCallInstruction(callsite, requestModel2, opcode, actualTarget)) {
+                    SKSE::log::error(
+                        "Mesh redirection callsite validation failed: address=0x{:X}, opcode=0x{:02X}, expected target=0x{:X}, actual target=0x{:X}; no callsites were patched",
+                        callsite, opcode, requestModel2, actualTarget);
+                    return 0;
                 }
 
-                trampoline.write_call<5>(callsite, RequestModel2_Hook);
-                ++installed;
+                validatedCallsites[validatedCount++] = callsite;
             }
 
-            return installed;
+            auto& trampoline = SKSE::GetTrampoline();
+            for (const auto callsite : validatedCallsites) {
+                trampoline.write_call<5>(callsite, RequestModel2_Hook);
+            }
+
+            SKSE::log::info("Mesh redirection callsites validated and installed: {}", validatedCount);
+            return validatedCount;
         }
     }  // namespace
 
