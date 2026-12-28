@@ -1,7 +1,7 @@
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO alandtse/CommonLibVR
-    REF 7b47c5a8f1772ed2331aebdb7035fac48d3c19ca
+    REF d8b0acd80b5dea2ef1e0549f78a36bd57ad5144d
     HEAD_REF ng
 )
 vcpkg_from_github(
