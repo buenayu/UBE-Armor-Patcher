@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
+#include <string_view>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -23,9 +25,9 @@ namespace ArmorPatcher::Hooks {
         constexpr REL::VariantID kInitWornArmor{17392, 17792, 0x239E00};
         constexpr REL::VariantID kRequestModel2{74039, 75781, 0xD773A0};
         constexpr std::array<REL::VariantOffset, 3> kRequestModel2CallsiteOffsets{
-            REL::VariantOffset{0x56F, 0x6D1, 0x5ED},  // SE 1401C74FF, AE 140213C51, VR 1401D7A3D
-            REL::VariantOffset{0x81D, 0x977, 0x923},  // SE 1401C77AD, AE 140213EF7, VR 1401D7D73
-            REL::VariantOffset{0x8C4, 0xA7F, 0x9C4},  // SE 1401C7854, AE 140213FFF, VR 1401D7E14
+            REL::VariantOffset{0x56F, 0x6D4, 0x5ED},  // SE 1401C74FF, AE 1.7.104 140219524, VR 1401D7A3D
+            REL::VariantOffset{0x81D, 0x987, 0x923},  // SE 1401C77AD, AE 1.7.104 1402197D7, VR 1401D7D73
+            REL::VariantOffset{0x8C4, 0xA8F, 0x9C4},  // SE 1401C7854, AE 1.7.104 1402198DF, VR 1401D7E14
         };
 
         // xEdit slot numbers are mask bit + 30: 32 Body -> bit 2, 53 Unnamed -> bit 23.
@@ -33,6 +35,8 @@ namespace ArmorPatcher::Hooks {
         constexpr std::uint32_t kSlot53Index = 23;
         constexpr std::uint32_t kBodySlotMask = 1u << kBodySlotIndex;
         constexpr std::uintptr_t kBipedSlotStride = 0x78;
+        // Biped model slots are selected by the 32-bit ARMA biped-object mask.
+        constexpr std::uint32_t kBipedSlotCount = 32;
         constexpr std::uintptr_t kBipedSlotOwnerOffset = 0x10;
         constexpr std::uintptr_t kBipedSlotArmorAddonOffset = 0x18;
         constexpr std::uintptr_t kBipedSlotModelOffset = 0x20;
@@ -62,6 +66,12 @@ namespace ArmorPatcher::Hooks {
         using InitWornArmor_t = void (*)(RE::TESObjectARMO* a_armor, RE::TESRace* a_race, RE::BSTSmartPointer<RE::BipedAnim>* a_biped, RE::SEX a_sex);
         using RequestModel2_t = int (*)(char* a_path, void* a_outModel, void* a_params);
 
+        struct RequestModel2Callsite {
+            std::uintptr_t address{0};
+            RequestModel2_t hook{nullptr};
+            const char* name{nullptr};
+        };
+
         BipedModelBuilder_t g_bipedModelBuilder = nullptr;
         InitWornArmor_t g_initWornArmor = nullptr;
         RequestModel2_t g_requestModel2 = nullptr;
@@ -79,7 +89,20 @@ namespace ArmorPatcher::Hooks {
             return refr->As<RE::Actor>();
         }
 
-        [[nodiscard]] bool IsCallInstruction(std::uintptr_t a_address) { return *reinterpret_cast<const std::uint8_t*>(a_address) == kCallOpcode; }
+        [[nodiscard]] bool IsExpectedCallInstruction(std::uintptr_t a_address, std::uintptr_t a_expectedTarget, std::uint8_t& a_opcode, std::uintptr_t& a_actualTarget) {
+            std::array<std::uint8_t, 5> instruction{};
+            std::memcpy(instruction.data(), reinterpret_cast<const void*>(a_address), instruction.size());
+            a_opcode = instruction[0];
+            a_actualTarget = 0;
+            if (a_opcode != kCallOpcode) {
+                return false;
+            }
+
+            std::int32_t displacement = 0;
+            std::memcpy(&displacement, instruction.data() + 1, sizeof(displacement));
+            a_actualTarget = static_cast<std::uintptr_t>(static_cast<std::intptr_t>(a_address + instruction.size()) + displacement);
+            return a_actualTarget == a_expectedTarget;
+        }
 
         [[nodiscard]] std::uint32_t GetFormID(const RE::TESForm* a_form) { return a_form ? a_form->GetFormID() : 0; }
 
@@ -105,6 +128,35 @@ namespace ArmorPatcher::Hooks {
                 ReadBipedSlotPointer<RE::TESModelTextureSwap>(slotBase, kBipedSlotModelOffset),
                 ReadBipedSlotPointer<void>(slotBase, kBipedSlotSkinTextureOffset),
             };
+        }
+
+        [[nodiscard]] std::string NormalizeModelPathForSlotMatch(std::string_view a_path) {
+            auto result = Paths::ToBackslashes(a_path);
+            if (result.size() >= 7 && _strnicmp(result.c_str(), "meshes\\", 7) == 0) {
+                result.erase(0, 7);
+            }
+            return result;
+        }
+
+        [[nodiscard]] bool IsCurrentBipedSlotModelPath(const BipedContext* a_context, const char* a_path) {
+            if (!a_context || !a_context->biped || !a_path || !*a_path) {
+                return false;
+            }
+
+            const auto requestedPath = NormalizeModelPathForSlotMatch(a_path);
+            for (std::uint32_t slot = 0; slot < kBipedSlotCount; ++slot) {
+                const auto entry = ReadBipedSlotEntry(a_context->biped, slot);
+                const auto* modelPath = entry.model ? entry.model->GetModel() : nullptr;
+                if (!modelPath || !*modelPath) {
+                    continue;
+                }
+
+                const auto slotPath = NormalizeModelPathForSlotMatch(modelPath);
+                if (_stricmp(requestedPath.c_str(), slotPath.c_str()) == 0) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         void WriteBipedSlotEntry(RE::BipedAnim* a_biped, std::uint32_t a_slotIndex, const BipedSlotEntry& a_entry) {
@@ -259,21 +311,80 @@ namespace ArmorPatcher::Hooks {
             ReapplyRememberedSlot53Entry(biped, actor, "InitWornArmor");
         }
 
-        int RequestModel2_Hook(char* a_path, void* a_outModel, void* a_params) {
+        int HandleRequestModel2(char* a_path, void* a_outModel, void* a_params, const char* a_origin, bool a_requireCurrentSlot) {
             const auto* context = g_currentContext;
-            if (!a_path || !*a_path || !context || !ArmorAddonPatcher::IsUBERace(context->race)) {
+            const auto actorFormID = context ? GetFormID(context->actor) : 0;
+            const auto raceFormID = context ? GetFormID(context->race) : 0;
+            const bool traceRequest = a_origin && (std::strncmp(a_origin, "15697", 5) == 0 || std::strncmp(a_origin, "15703", 5) == 0);
+            if (traceRequest) {
+                SKSE::log::info("UBE mesh request observed: source={}, actor={:08X}, race={:08X}, context={}, biped=0x{:X}, path={}",
+                    a_origin, actorFormID, raceFormID, context ? "present" : "absent", reinterpret_cast<std::uintptr_t>(context ? context->biped : nullptr),
+                    a_path && *a_path ? a_path : "<empty>");
+            }
+
+            if (!a_path || !*a_path) {
+                if (traceRequest) {
+                    SKSE::log::info("UBE mesh redirect skipped: source={}, reason=empty-path", a_origin);
+                }
+                return g_requestModel2(a_path, a_outModel, a_params);
+            }
+
+            if (a_requireCurrentSlot && !IsCurrentBipedSlotModelPath(context, a_path)) {
+                if (traceRequest) {
+                    SKSE::log::info("UBE mesh redirect skipped: source={}, actor={:08X}, race={:08X}, path={}, reason=not-current-biped-slot-model",
+                        a_origin, actorFormID, raceFormID, a_path);
+                }
+                return g_requestModel2(a_path, a_outModel, a_params);
+            }
+
+            if (!context || !ArmorAddonPatcher::IsUBERace(context->race)) {
+                if (traceRequest) {
+                    SKSE::log::info("UBE mesh redirect skipped: source={}, actor={:08X}, race={:08X}, path={}, reason=no-UBE-context",
+                        a_origin, actorFormID, raceFormID, a_path);
+                }
                 return g_requestModel2(a_path, a_outModel, a_params);
             }
 
             auto redirect = Paths::FindRedirectPath(a_path);
             if (!redirect) {
+                if (traceRequest) {
+                    SKSE::log::info("UBE mesh redirect skipped: source={}, actor={:08X}, race={:08X}, path={}, reason=no-redirect-candidate",
+                        a_origin, actorFormID, raceFormID, a_path);
+                }
                 return g_requestModel2(a_path, a_outModel, a_params);
             }
 
             ReapplyRememberedSlot53Entry(context->biped, context->actor, a_path);
             MirrorRequestedBodySlotToSlot53(context->biped, context->actor, a_path);
-            SKSE::log::debug("UBE mesh redirect: {} -> {}", a_path, *redirect);
-            return g_requestModel2(redirect->data(), a_outModel, a_params);
+            const auto result = g_requestModel2(redirect->data(), a_outModel, a_params);
+            if (traceRequest) {
+                SKSE::log::info("UBE mesh redirect: source={}, actor={:08X}, race={:08X}, {} -> {}, RequestModel2={}",
+                    a_origin, actorFormID, raceFormID, a_path, *redirect, result);
+            } else {
+                SKSE::log::debug("UBE mesh redirect: source={}, actor={:08X}, race={:08X}, {} -> {}, RequestModel2={}",
+                    a_origin ? a_origin : "unknown", actorFormID, raceFormID, a_path, *redirect, result);
+            }
+            return result;
+        }
+
+        int RequestModel2_BMB6D4_Hook(char* a_path, void* a_outModel, void* a_params) {
+            return HandleRequestModel2(a_path, a_outModel, a_params, "BMB+6D4", false);
+        }
+
+        int RequestModel2_BMB987_Hook(char* a_path, void* a_outModel, void* a_params) {
+            return HandleRequestModel2(a_path, a_outModel, a_params, "BMB+987", false);
+        }
+
+        int RequestModel2_BMBA8F_Hook(char* a_path, void* a_outModel, void* a_params) {
+            return HandleRequestModel2(a_path, a_outModel, a_params, "BMB+A8F", false);
+        }
+
+        int RequestModel2_15697_Hook(char* a_path, void* a_outModel, void* a_params) {
+            return HandleRequestModel2(a_path, a_outModel, a_params, "15697+151", true);
+        }
+
+        int RequestModel2_15703_Hook(char* a_path, void* a_outModel, void* a_params) {
+            return HandleRequestModel2(a_path, a_outModel, a_params, "15703+E0", true);
         }
 
         template <class T>
@@ -315,26 +426,75 @@ namespace ArmorPatcher::Hooks {
             }
 
             g_requestModel2 = reinterpret_cast<RequestModel2_t>(requestModel2);
-            auto& trampoline = SKSE::GetTrampoline();
-            std::size_t installed = 0;
-            for (const auto& callsiteOffset : kRequestModel2CallsiteOffsets) {
-                const auto offset = callsiteOffset.offset();
+
+            constexpr std::array<RequestModel2_t, 3> existingHooks{
+                RequestModel2_BMB6D4_Hook,
+                RequestModel2_BMB987_Hook,
+                RequestModel2_BMBA8F_Hook,
+            };
+            constexpr std::array<const char*, 3> existingNames{
+                "BMB+6D4",
+                "BMB+987",
+                "BMB+A8F",
+            };
+
+            std::array<RequestModel2Callsite, 5> callsites{};
+            std::size_t callsiteCount = 0;
+            for (std::size_t i = 0; i < kRequestModel2CallsiteOffsets.size(); ++i) {
+                const auto offset = kRequestModel2CallsiteOffsets[i].offset();
                 if (!offset) {
-                    continue;
+                    SKSE::log::error("Mesh redirection callsites skipped: no existing callsite offset for this runtime");
+                    return 0;
                 }
-
-                const auto callsite = a_bipedModelBuilder + offset;
-                // This function is MASSIVE, so it's possible some version between SE, AE, and VR are slightly offset (Hopefully not)
-                if (!IsCallInstruction(callsite)) {
-                    SKSE::log::error("Mesh redirection callsite skipped: expected CALL at 0x{:X}", callsite);
-                    continue;
-                }
-
-                trampoline.write_call<5>(callsite, RequestModel2_Hook);
-                ++installed;
+                callsites[callsiteCount++] = {a_bipedModelBuilder + offset, existingHooks[i], existingNames[i]};
             }
 
-            return installed;
+            const auto runtimeVersion = REL::Module::get().version().string();
+            auto normalizedRuntimeVersion = runtimeVersion;
+            std::replace(normalizedRuntimeVersion.begin(), normalizedRuntimeVersion.end(), '-', '.');
+            const bool isSupportedAE104 = REL::Module::IsAE() && normalizedRuntimeVersion == "1.7.104.0";
+            SKSE::log::info(
+                "Mesh redirection runtime check: raw={}, normalized={}, isAE={}, AE104 equipment hooks={}",
+                runtimeVersion, normalizedRuntimeVersion, REL::Module::IsAE(), isSupportedAE104 ? "enabled" : "disabled");
+            if (isSupportedAE104) {
+                const auto function15697 = REL::ID(15697).address();
+                const auto function15703 = REL::ID(15703).address();
+                if (!function15697 || !function15703) {
+                    SKSE::log::error("Mesh redirection callsites skipped: AE 1.7.104 equipment function IDs unresolved (15697=0x{:X}, 15703=0x{:X}); no callsites were patched",
+                        function15697, function15703);
+                    return 0;
+                }
+
+                callsites[callsiteCount++] = {function15697 + 0x151, RequestModel2_15697_Hook, "15697+151"};
+                callsites[callsiteCount++] = {function15703 + 0xE0, RequestModel2_15703_Hook, "15703+E0"};
+            } else {
+                SKSE::log::warn("Additional equipment mesh callsites skipped: only verified for AE 1.7.104.0 (runtime={})", runtimeVersion);
+            }
+
+            std::array<std::uintptr_t, 5> validatedCallsites{};
+            for (std::size_t i = 0; i < callsiteCount; ++i) {
+                const auto& callsite = callsites[i];
+                std::uint8_t opcode = 0;
+                std::uintptr_t actualTarget = 0;
+                if (!IsExpectedCallInstruction(callsite.address, requestModel2, opcode, actualTarget)) {
+                    SKSE::log::error(
+                        "Mesh redirection callsite validation failed: source={}, address=0x{:X}, opcode=0x{:02X}, expected target=0x{:X}, actual target=0x{:X}; no callsites were patched",
+                        callsite.name, callsite.address, opcode, requestModel2, actualTarget);
+                    return 0;
+                }
+
+                validatedCallsites[i] = callsite.address;
+            }
+
+            auto& trampoline = SKSE::GetTrampoline();
+            for (std::size_t i = 0; i < callsiteCount; ++i) {
+                trampoline.write_call<5>(validatedCallsites[i], callsites[i].hook);
+                SKSE::log::debug("Mesh redirection callsite installed: source={}, address=0x{:X}", callsites[i].name, validatedCallsites[i]);
+            }
+
+            const auto expectedCallsiteCount = isSupportedAE104 ? 5u : 3u;
+            SKSE::log::info("Mesh redirection callsites validated and installed: {}/{} (AE 1.7.104 requires all five)", callsiteCount, expectedCallsiteCount);
+            return callsiteCount;
         }
     }  // namespace
 

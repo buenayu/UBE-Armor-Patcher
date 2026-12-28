@@ -1,10 +1,10 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg/master/scripts/vcpkg.schema.json",
   "name": "commonlibsse-ng-fork",
-  "version-date": "2025-16-03",
-  "port-version": 0,
-  "description": "A reverse engineered resource for developing SKSE plugins, supporting portable plugins that work across AE, SE, and VR.",
-  "homepage": "https://github.com/alandtse/CommonLibVR",
+  "version-date": "2026-08-24",
+  "port-version": 1,
+  "description": "CommonLibSSE-NG pinned to a revision supporting Address Library format 5 and its SKSE compatibility flag.",
+  "homepage": "https://github.com/alandtse/CommonLibSSE-NG",
   "license": "MIT",
   "supports": "windows & x64",
   "dependencies": [
