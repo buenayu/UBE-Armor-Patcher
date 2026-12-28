@@ -1,0 +1,84 @@
+name: Build ArmorRacePatcher
+
+on:
+  push:
+    branches:
+      - master
+      - "fix/**"
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Ninja
+        shell: pwsh
+        run: choco install ninja --yes --no-progress
+
+      - name: Bootstrap pinned vcpkg
+        shell: pwsh
+        run: |
+          $env:VCPKG_ROOT = "${{ github.workspace }}\vcpkg"
+          git clone https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
+          git -C $env:VCPKG_ROOT checkout cc288af760054fa489574bd8e22d05aa8fa01e5c
+          & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+          "VCPKG_ROOT=$env:VCPKG_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Cache vcpkg
+        uses: actions/cache@v4
+        with:
+          path: |
+            vcpkg/downloads
+            vcpkg/packages
+          key: ${{ runner.os }}-vcpkg-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-ports/**') }}
+          restore-keys: |
+            ${{ runner.os }}-vcpkg-
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\dist" | Out-Null
+          $env:SKYRIM_MODS_FOLDER = "$env:GITHUB_WORKSPACE\dist"
+          cmake --preset release-msvc
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build --preset release-msvc --parallel
+
+      - name: Assemble MO2 archive
+        shell: pwsh
+        run: |
+          $mod = "$env:GITHUB_WORKSPACE\dist\ArmorRacePatcher Release"
+          $plugins = "$mod\SKSE\Plugins"
+          if (!(Test-Path "$plugins\ArmorRacePatcher.dll")) { throw "Build DLL missing" }
+          Copy-Item "Data\SKSE\Plugins\ArmorRacePatcher.toml" "$plugins\ArmorRacePatcher.toml"
+          $zip = "$env:GITHUB_WORKSPACE\ArmorRacePatcher-AE-1.7.104-MO2.zip"
+          Compress-Archive -Path "$mod\*" -DestinationPath $zip -Force
+          Get-FileHash "$plugins\ArmorRacePatcher.dll" -Algorithm SHA256
+          Get-Item "$plugins\ArmorRacePatcher.dll" | Select-Object Name,Length
+          Get-Item $zip | Select-Object Name,Length
+
+      - name: Upload MO2 archive and standalone DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArmorRacePatcher-AE-1.7.104
+          path: |
+            ArmorRacePatcher-AE-1.7.104-MO2.zip
+            dist/ArmorRacePatcher Release/SKSE/Plugins/ArmorRacePatcher.dll
+            dist/ArmorRacePatcher Release/SKSE/Plugins/ArmorRacePatcher.pdb
+          if-no-files-found: error
+          retention-days: 30
